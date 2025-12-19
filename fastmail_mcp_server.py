@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import asyncio
+import sys
 import json
 import os
 from typing import Any, Dict, List, Optional, Union
@@ -17,7 +18,8 @@ FASTMAIL_SESSION_URL = "https://api.fastmail.com/jmap/session"
 class FastMailMCPServer:
     def __init__(self):
         self.server = Server("fastmail-mcp-server")
-        self.api_token: Optional[str] = None
+        # Check for environment variable for autoconfiguration
+        self.api_token: Optional[str] = os.environ.get("FASTMAIL_API_TOKEN")
         self.account_id: Optional[str] = None
         self.session_data: Optional[Dict[str, Any]] = None
         
@@ -646,7 +648,24 @@ class FastMailMCPServer:
 
 async def main():
     server = FastMailMCPServer()
-    
+
+    # Autoconfigure if environment variable is set
+    if server.api_token:
+        print("Found FASTMAIL_API_TOKEN, attempting autoconfiguration...", file=sys.stderr)
+        try:
+            account_id = os.environ.get("FASTMAIL_ACCOUNT_ID")
+            args = {"apiToken": server.api_token}
+            if account_id:
+                args["accountId"] = account_id
+            result = await server.configure_fastmail(args)
+            print(f"Autoconfiguration successful! Account ID: {server.account_id}", file=sys.stderr)
+        except Exception as e:
+            print(f"Warning: Autoconfiguration failed: {e}", file=sys.stderr)
+            import traceback
+            traceback.print_exc(file=sys.stderr)
+    else:
+        print("No FASTMAIL_API_TOKEN found in environment, skipping autoconfiguration", file=sys.stderr)
+
     async with mcp.server.stdio.stdio_server() as (read_stream, write_stream):
         await server.server.run(
             read_stream,
