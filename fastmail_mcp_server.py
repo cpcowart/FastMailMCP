@@ -247,6 +247,91 @@ class FastMailMCPServer:
                         },
                         "required": ["emailId"]
                     }
+                ),
+                types.Tool(
+                    name="add_mailbox_labels",
+                    description="Add email to one or more mailboxes/folders while keeping existing labels. Use for multi-folder organization.",
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "emailId": {
+                                "type": "string",
+                                "description": "ID of the email to label"
+                            },
+                            "mailboxIds": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Array of mailbox IDs to add (use find_mailbox or list_mailboxes to get IDs)"
+                            }
+                        },
+                        "required": ["emailId", "mailboxIds"]
+                    }
+                ),
+                types.Tool(
+                    name="remove_mailbox_labels",
+                    description="Remove email from one or more mailboxes/folders while keeping other labels. Use to remove from specific folders.",
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "emailId": {
+                                "type": "string",
+                                "description": "ID of the email to unlabel"
+                            },
+                            "mailboxIds": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Array of mailbox IDs to remove (use find_mailbox or list_mailboxes to get IDs)"
+                            }
+                        },
+                        "required": ["emailId", "mailboxIds"]
+                    }
+                ),
+                types.Tool(
+                    name="set_mailbox_labels",
+                    description="Replace all mailbox labels with specified set. Use to move email to specific folders only.",
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "emailId": {
+                                "type": "string",
+                                "description": "ID of the email to relabel"
+                            },
+                            "mailboxIds": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Array of mailbox IDs to set as the only labels (use find_mailbox or list_mailboxes to get IDs)"
+                            }
+                        },
+                        "required": ["emailId", "mailboxIds"]
+                    }
+                ),
+                types.Tool(
+                    name="archive_email",
+                    description="Archive email by removing from Inbox and marking as read. Standard email archiving operation.",
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "emailId": {
+                                "type": "string",
+                                "description": "ID of the email to archive"
+                            }
+                        },
+                        "required": ["emailId"]
+                    }
+                ),
+                types.Tool(
+                    name="delete_email",
+                    description="Delete email by moving to Trash and removing all other labels. Standard email deletion.",
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "emailId": {
+                                "type": "string",
+                                "description": "ID of the email to delete"
+                            }
+                        },
+                        "required": ["emailId"]
+                    }
                 )
             ]
 
@@ -271,6 +356,16 @@ class FastMailMCPServer:
                     return await self.mark_email_read(arguments)
                 elif name == "mark_email_unread":
                     return await self.mark_email_unread(arguments)
+                elif name == "add_mailbox_labels":
+                    return await self.add_mailbox_labels(arguments)
+                elif name == "remove_mailbox_labels":
+                    return await self.remove_mailbox_labels(arguments)
+                elif name == "set_mailbox_labels":
+                    return await self.set_mailbox_labels(arguments)
+                elif name == "archive_email":
+                    return await self.archive_email(arguments)
+                elif name == "delete_email":
+                    return await self.delete_email(arguments)
                 else:
                     raise ValueError(f"Unknown tool: {name}")
             except Exception as e:
@@ -742,6 +837,192 @@ class FastMailMCPServer:
             return [types.TextContent(type="text", text=f"❌ Failed to mark email as unread: {error.get('description', 'Unknown error')}")]
 
         return [types.TextContent(type="text", text=f"✅ Email marked as unread")]
+
+    async def add_mailbox_labels(self, args: Dict[str, Any]) -> List[types.TextContent]:
+        email_id = args["emailId"]
+        mailbox_ids = args["mailboxIds"]
+
+        if not mailbox_ids:
+            return [types.TextContent(type="text", text="❌ At least one mailbox ID required")]
+
+        # Build update object to add mailbox labels
+        update_obj = {}
+        for mailbox_id in mailbox_ids:
+            update_obj[f"mailboxIds/{mailbox_id}"] = True
+
+        method_calls = [
+            ["Email/set", {
+                "accountId": self.account_id,
+                "update": {
+                    email_id: update_obj
+                }
+            }, "u"]
+        ]
+
+        result = await self.make_jmap_request(method_calls)
+
+        # Check for errors
+        set_result = result["methodResponses"][0][1]
+        if set_result.get("notUpdated"):
+            error = set_result["notUpdated"].get(email_id, {})
+            return [types.TextContent(type="text", text=f"❌ Failed to add mailbox labels: {error.get('description', 'Unknown error')}")]
+
+        return [types.TextContent(type="text", text=f"✅ Added email to {len(mailbox_ids)} mailbox(es)")]
+
+    async def remove_mailbox_labels(self, args: Dict[str, Any]) -> List[types.TextContent]:
+        email_id = args["emailId"]
+        mailbox_ids = args["mailboxIds"]
+
+        if not mailbox_ids:
+            return [types.TextContent(type="text", text="❌ At least one mailbox ID required")]
+
+        # Build update object to remove mailbox labels
+        update_obj = {}
+        for mailbox_id in mailbox_ids:
+            update_obj[f"mailboxIds/{mailbox_id}"] = None
+
+        method_calls = [
+            ["Email/set", {
+                "accountId": self.account_id,
+                "update": {
+                    email_id: update_obj
+                }
+            }, "u"]
+        ]
+
+        result = await self.make_jmap_request(method_calls)
+
+        # Check for errors
+        set_result = result["methodResponses"][0][1]
+        if set_result.get("notUpdated"):
+            error = set_result["notUpdated"].get(email_id, {})
+            return [types.TextContent(type="text", text=f"❌ Failed to remove mailbox labels: {error.get('description', 'Unknown error')}")]
+
+        return [types.TextContent(type="text", text=f"✅ Removed email from {len(mailbox_ids)} mailbox(es)")]
+
+    async def set_mailbox_labels(self, args: Dict[str, Any]) -> List[types.TextContent]:
+        email_id = args["emailId"]
+        mailbox_ids = args["mailboxIds"]
+
+        if not mailbox_ids:
+            return [types.TextContent(type="text", text="❌ At least one mailbox ID required")]
+
+        # Build mailboxIds object
+        mailbox_ids_obj = {mailbox_id: True for mailbox_id in mailbox_ids}
+
+        method_calls = [
+            ["Email/set", {
+                "accountId": self.account_id,
+                "update": {
+                    email_id: {
+                        "mailboxIds": mailbox_ids_obj
+                    }
+                }
+            }, "u"]
+        ]
+
+        result = await self.make_jmap_request(method_calls)
+
+        # Check for errors
+        set_result = result["methodResponses"][0][1]
+        if set_result.get("notUpdated"):
+            error = set_result["notUpdated"].get(email_id, {})
+            return [types.TextContent(type="text", text=f"❌ Failed to set mailbox labels: {error.get('description', 'Unknown error')}")]
+
+        return [types.TextContent(type="text", text=f"✅ Set email to {len(mailbox_ids)} mailbox(es)")]
+
+    async def archive_email(self, args: Dict[str, Any]) -> List[types.TextContent]:
+        email_id = args["emailId"]
+
+        # Find Inbox and Archive mailboxes
+        method_calls = [["Mailbox/get", {"accountId": self.account_id}, "a"]]
+        result = await self.make_jmap_request(method_calls)
+
+        if not result.get("methodResponses") or len(result["methodResponses"]) == 0:
+            return [types.TextContent(type="text", text=f"❌ Failed to retrieve mailboxes")]
+
+        mailboxes = result["methodResponses"][0][1].get("list", [])
+
+        inbox_id = None
+        archive_id = None
+        for mb in mailboxes:
+            if mb.get("role") == "inbox":
+                inbox_id = mb["id"]
+            elif mb.get("role") == "archive":
+                archive_id = mb["id"]
+
+        if not archive_id:
+            return [types.TextContent(type="text", text=f"❌ Archive mailbox not found")]
+
+        # Build update: remove from Inbox (if present), add to Archive, mark as read
+        update_obj = {
+            "keywords/$seen": True,
+            f"mailboxIds/{archive_id}": True
+        }
+        if inbox_id:
+            update_obj[f"mailboxIds/{inbox_id}"] = None
+
+        method_calls = [
+            ["Email/set", {
+                "accountId": self.account_id,
+                "update": {
+                    email_id: update_obj
+                }
+            }, "u"]
+        ]
+
+        result = await self.make_jmap_request(method_calls)
+
+        # Check for errors
+        set_result = result["methodResponses"][0][1]
+        if set_result.get("notUpdated"):
+            error = set_result["notUpdated"].get(email_id, {})
+            return [types.TextContent(type="text", text=f"❌ Failed to archive email: {error.get('description', 'Unknown error')}")]
+
+        return [types.TextContent(type="text", text=f"✅ Email archived (moved to Archive and marked as read)")]
+
+    async def delete_email(self, args: Dict[str, Any]) -> List[types.TextContent]:
+        email_id = args["emailId"]
+
+        # Find Trash mailbox
+        method_calls = [["Mailbox/get", {"accountId": self.account_id}, "a"]]
+        result = await self.make_jmap_request(method_calls)
+
+        if not result.get("methodResponses") or len(result["methodResponses"]) == 0:
+            return [types.TextContent(type="text", text=f"❌ Failed to retrieve mailboxes")]
+
+        mailboxes = result["methodResponses"][0][1].get("list", [])
+
+        trash_id = None
+        for mb in mailboxes:
+            if mb.get("role") == "trash":
+                trash_id = mb["id"]
+                break
+
+        if not trash_id:
+            return [types.TextContent(type="text", text=f"❌ Trash mailbox not found")]
+
+        # Replace all mailboxIds with only Trash
+        method_calls = [
+            ["Email/set", {
+                "accountId": self.account_id,
+                "update": {
+                    email_id: {
+                        "mailboxIds": {trash_id: True}
+                    }
+                }
+            }, "u"]
+        ]
+
+        result = await self.make_jmap_request(method_calls)
+
+        # Check for errors
+        set_result = result["methodResponses"][0][1]
+        if set_result.get("notUpdated"):
+            error = set_result["notUpdated"].get(email_id, {})
+            return [types.TextContent(type="text", text=f"❌ Failed to delete email: {error.get('description', 'Unknown error')}")]
+
+        return [types.TextContent(type="text", text=f"✅ Email moved to Trash")]
 
 async def main():
     server = FastMailMCPServer()
