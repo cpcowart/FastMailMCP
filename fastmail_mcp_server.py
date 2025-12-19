@@ -100,6 +100,10 @@ class FastMailMCPServer:
                                 "type": "boolean",
                                 "description": "Include email body content",
                                 "default": False
+                            },
+                            "unread": {
+                                "type": "boolean",
+                                "description": "Filter to show only unread emails"
                             }
                         }
                     }
@@ -141,6 +145,10 @@ class FastMailMCPServer:
                             "after": {
                                 "type": "string",
                                 "description": "Find emails after this date (YYYY-MM-DD format)"
+                            },
+                            "unread": {
+                                "type": "boolean",
+                                "description": "Filter to show only unread emails"
                             },
                             "limit": {
                                 "type": "number",
@@ -411,16 +419,22 @@ class FastMailMCPServer:
         
         limit = args.get("limit", 20)
         include_body = args.get("includeBody", False)
-        
+        unread = args.get("unread", False)
+
         # Properties to fetch
         properties = ["id", "subject", "from", "to", "receivedAt", "preview", "hasAttachment", "keywords"]
         if include_body:
             properties.extend(["bodyValues", "textBody", "htmlBody"])
-        
+
+        # Build filter
+        email_filter = {"inMailbox": mailbox_id}
+        if unread:
+            email_filter["notKeyword"] = "$seen"
+
         method_calls = [
             ["Email/query", {
                 "accountId": self.account_id,
-                "filter": {"inMailbox": mailbox_id},
+                "filter": email_filter,
                 "sort": [{"property": "receivedAt", "isAscending": False}],
                 "limit": limit
             }, "q"],
@@ -503,7 +517,10 @@ class FastMailMCPServer:
             
         if after := args.get("after"):
             email_filter["after"] = f"{after}T00:00:00Z"
-        
+
+        if args.get("unread"):
+            email_filter["notKeyword"] = "$seen"
+
         if not email_filter:
             return [types.TextContent(type="text", text="❌ Please provide at least one search criterion.")]
         
