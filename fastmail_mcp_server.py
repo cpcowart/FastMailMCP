@@ -186,13 +186,13 @@ class FastMailMCPServer:
                                 "description": "Recipient email addresses"
                             },
                             "cc": {
-                                "type": "array", 
+                                "type": "array",
                                 "items": {"type": "string"},
                                 "description": "CC email addresses"
                             },
                             "bcc": {
                                 "type": "array",
-                                "items": {"type": "string"}, 
+                                "items": {"type": "string"},
                                 "description": "BCC email addresses"
                             },
                             "subject": {
@@ -210,6 +210,34 @@ class FastMailMCPServer:
                             }
                         },
                         "required": ["to", "subject", "body"]
+                    }
+                ),
+                types.Tool(
+                    name="mark_email_read",
+                    description="Mark an email as read",
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "emailId": {
+                                "type": "string",
+                                "description": "ID of the email to mark as read"
+                            }
+                        },
+                        "required": ["emailId"]
+                    }
+                ),
+                types.Tool(
+                    name="mark_email_unread",
+                    description="Mark an email as unread",
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "emailId": {
+                                "type": "string",
+                                "description": "ID of the email to mark as unread"
+                            }
+                        },
+                        "required": ["emailId"]
                     }
                 )
             ]
@@ -231,6 +259,10 @@ class FastMailMCPServer:
                     return await self.get_email_body(arguments)
                 elif name == "send_email":
                     return await self.send_email(arguments)
+                elif name == "mark_email_read":
+                    return await self.mark_email_read(arguments)
+                elif name == "mark_email_unread":
+                    return await self.mark_email_unread(arguments)
                 else:
                     raise ValueError(f"Unknown tool: {name}")
             except Exception as e:
@@ -645,6 +677,54 @@ class FastMailMCPServer:
         
         submission_id = list(submission_result["created"].values())[0]["id"]
         return [types.TextContent(type="text", text=f"✅ Email sent successfully! Submission ID: {submission_id}")]
+
+    async def mark_email_read(self, args: Dict[str, Any]) -> List[types.TextContent]:
+        email_id = args["emailId"]
+
+        method_calls = [
+            ["Email/set", {
+                "accountId": self.account_id,
+                "update": {
+                    email_id: {
+                        "keywords/$seen": True
+                    }
+                }
+            }, "u"]
+        ]
+
+        result = await self.make_jmap_request(method_calls)
+
+        # Check for errors
+        set_result = result["methodResponses"][0][1]
+        if set_result.get("notUpdated"):
+            error = set_result["notUpdated"].get(email_id, {})
+            return [types.TextContent(type="text", text=f"❌ Failed to mark email as read: {error.get('description', 'Unknown error')}")]
+
+        return [types.TextContent(type="text", text=f"✅ Email marked as read")]
+
+    async def mark_email_unread(self, args: Dict[str, Any]) -> List[types.TextContent]:
+        email_id = args["emailId"]
+
+        method_calls = [
+            ["Email/set", {
+                "accountId": self.account_id,
+                "update": {
+                    email_id: {
+                        "keywords/$seen": None
+                    }
+                }
+            }, "u"]
+        ]
+
+        result = await self.make_jmap_request(method_calls)
+
+        # Check for errors
+        set_result = result["methodResponses"][0][1]
+        if set_result.get("notUpdated"):
+            error = set_result["notUpdated"].get(email_id, {})
+            return [types.TextContent(type="text", text=f"❌ Failed to mark email as unread: {error.get('description', 'Unknown error')}")]
+
+        return [types.TextContent(type="text", text=f"✅ Email marked as unread")]
 
 async def main():
     server = FastMailMCPServer()
