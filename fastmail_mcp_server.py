@@ -96,6 +96,16 @@ class FastMailMCPServer:
                                 "description": "Maximum number of emails to retrieve",
                                 "default": 20
                             },
+                            "offset": {
+                                "type": "number",
+                                "description": "Number of emails to skip before returning results (for pagination)",
+                                "default": 0
+                            },
+                            "ascending": {
+                                "type": "boolean",
+                                "description": "Sort emails in ascending order by date (oldest first). Default is false (newest first)",
+                                "default": False
+                            },
                             "includeBody": {
                                 "type": "boolean",
                                 "description": "Include email body content",
@@ -123,7 +133,7 @@ class FastMailMCPServer:
                                 "description": "Search emails from specific sender"
                             },
                             "to_email": {
-                                "type": "string", 
+                                "type": "string",
                                 "description": "Search emails sent to specific recipient"
                             },
                             "subject": {
@@ -133,6 +143,16 @@ class FastMailMCPServer:
                             "mailboxId": {
                                 "type": "string",
                                 "description": "Limit search to specific mailbox"
+                            },
+                            "inMailboxes": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Filter emails that are in ALL of these mailboxes (by name or ID) - AND logic"
+                            },
+                            "notInMailboxes": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Filter emails that are NOT in any of these mailboxes (by name or ID)"
                             },
                             "hasAttachment": {
                                 "type": "boolean",
@@ -155,8 +175,18 @@ class FastMailMCPServer:
                                 "description": "Maximum number of results",
                                 "default": 20
                             },
+                            "offset": {
+                                "type": "number",
+                                "description": "Number of results to skip before returning (for pagination)",
+                                "default": 0
+                            },
+                            "ascending": {
+                                "type": "boolean",
+                                "description": "Sort results in ascending order by date (oldest first). Default is false (newest first)",
+                                "default": False
+                            },
                             "includeBody": {
-                                "type": "boolean", 
+                                "type": "boolean",
                                 "description": "Include email body content",
                                 "default": False
                             }
@@ -508,16 +538,18 @@ class FastMailMCPServer:
 
     async def get_emails(self, args: Dict[str, Any]) -> List[types.TextContent]:
         mailbox_id = await self.resolve_mailbox_id(
-            args.get("mailboxId"), 
+            args.get("mailboxId"),
             args.get("mailboxName")
         )
-        
+
         limit = args.get("limit", 20)
+        offset = args.get("offset", 0)
+        ascending = args.get("ascending", False)
         include_body = args.get("includeBody", False)
         unread = args.get("unread", False)
 
         # Properties to fetch
-        properties = ["id", "subject", "from", "to", "receivedAt", "preview", "hasAttachment", "keywords"]
+        properties = ["id", "subject", "from", "to", "receivedAt", "preview", "hasAttachment", "keywords", "mailboxIds"]
         if include_body:
             properties.extend(["bodyValues", "textBody", "htmlBody"])
 
@@ -526,52 +558,68 @@ class FastMailMCPServer:
         if unread:
             email_filter["notKeyword"] = "$seen"
 
+        # Build query parameters
+        query_params = {
+            "accountId": self.account_id,
+            "filter": email_filter,
+            "sort": [{"property": "receivedAt", "isAscending": ascending}],
+            "limit": limit
+        }
+        if offset > 0:
+            query_params["position"] = offset
+
         method_calls = [
-            ["Email/query", {
-                "accountId": self.account_id,
-                "filter": email_filter,
-                "sort": [{"property": "receivedAt", "isAscending": False}],
-                "limit": limit
-            }, "q"],
+            ["Mailbox/get", {"accountId": self.account_id}, "m"],
+            ["Email/query", query_params, "q"],
             ["Email/get", {
                 "accountId": self.account_id,
                 "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
                 "properties": properties
             }, "g"]
         ]
-        
+
         result = await self.make_jmap_request(method_calls)
-        emails = result["methodResponses"][1][1]["list"]
-        
+
+        # Build mailbox ID to name mapping
+        mailboxes = result["methodResponses"][0][1]["list"]
+        mailbox_map = {mb["id"]: mb["name"] for mb in mailboxes}
+
+        emails = result["methodResponses"][2][1]["list"]
+
         if not emails:
             return [types.TextContent(type="text", text="📭 No emails found in this mailbox.")]
-        
+
         output_lines = [f"📧 **Found {len(emails)} email(s)**\n"]
-        
+
         for email in emails:
             # Extract sender info
             from_addr = email.get("from", [{}])[0]
             sender = from_addr.get("name", from_addr.get("email", "Unknown"))
-            
+
             # Format received date
             received = email.get("receivedAt", "").split("T")[0] if email.get("receivedAt") else "Unknown"
-            
+
             # Status indicators
             is_unread = "$seen" not in email.get("keywords", {})
             has_attachment = email.get("hasAttachment", False)
-            
+
             status = "🔵" if is_unread else "⚪"
             attachment_icon = "📎" if has_attachment else ""
-            
+
             output_lines.append(f"{status} **{email.get('subject', '(No subject)')}** {attachment_icon}")
             output_lines.append(f"   From: {sender}")
             output_lines.append(f"   Date: {received}")
             output_lines.append(f"   ID: `{email['id']}`")
-            
+
+            # Resolve mailbox IDs to names
+            if email.get("mailboxIds"):
+                mailbox_names = [mailbox_map.get(mb_id, mb_id) for mb_id in email["mailboxIds"].keys()]
+                output_lines.append(f"   Labels: {', '.join(mailbox_names)}")
+
             if email.get("preview"):
                 preview = email["preview"][:100] + "..." if len(email["preview"]) > 100 else email["preview"]
                 output_lines.append(f"   Preview: _{preview}_")
-            
+
             if include_body and email.get("bodyValues"):
                 # Get text body if available
                 for body_part in email.get("textBody", []):
@@ -580,72 +628,132 @@ class FastMailMCPServer:
                         body_preview = body_text[:300] + "..." if len(body_text) > 300 else body_text
                         output_lines.append(f"   Body: {body_preview}")
                         break
-            
+
             output_lines.append("")
-        
+
         return [types.TextContent(type="text", text="\n".join(output_lines))]
 
     async def search_emails(self, args: Dict[str, Any]) -> List[types.TextContent]:
-        # Build JMAP filter from search criteria
-        email_filter = {}
-        
+        # Get all mailboxes first for name resolution
+        mailboxes_call = [["Mailbox/get", {"accountId": self.account_id}, "m"]]
+        mailboxes_result = await self.make_jmap_request(mailboxes_call)
+        mailboxes = mailboxes_result["methodResponses"][0][1]["list"]
+        mailbox_map = {mb["id"]: mb["name"] for mb in mailboxes}
+        name_to_id_map = {mb["name"].lower(): mb["id"] for mb in mailboxes}
+
+        # Helper function to resolve mailbox name or ID to ID
+        def resolve_mailbox(name_or_id: str) -> Optional[str]:
+            # Check if it's already an ID
+            if name_or_id in mailbox_map:
+                return name_or_id
+            # Try to resolve by name (case-insensitive)
+            return name_to_id_map.get(name_or_id.lower())
+
+        # Build base JMAP filter from search criteria
+        base_filters = []
+
         if mailbox_id := args.get("mailboxId"):
-            email_filter["inMailbox"] = mailbox_id
-            
+            base_filters.append({"inMailbox": mailbox_id})
+
         if keyword := args.get("keyword"):
-            email_filter["text"] = keyword
-            
+            base_filters.append({"text": keyword})
+
         if from_email := args.get("from_email"):
-            email_filter["from"] = from_email
-            
+            base_filters.append({"from": from_email})
+
         if to_email := args.get("to_email"):
-            email_filter["to"] = to_email
-            
+            base_filters.append({"to": to_email})
+
         if subject := args.get("subject"):
-            email_filter["subject"] = subject
-            
+            base_filters.append({"subject": subject})
+
         if "hasAttachment" in args:
-            email_filter["hasAttachment"] = args["hasAttachment"]
-            
+            base_filters.append({"hasAttachment": args["hasAttachment"]})
+
         if before := args.get("before"):
-            email_filter["before"] = f"{before}T23:59:59Z"
-            
+            base_filters.append({"before": f"{before}T23:59:59Z"})
+
         if after := args.get("after"):
-            email_filter["after"] = f"{after}T00:00:00Z"
+            base_filters.append({"after": f"{after}T00:00:00Z"})
 
         if args.get("unread"):
-            email_filter["notKeyword"] = "$seen"
+            base_filters.append({"notKeyword": "$seen"})
 
-        if not email_filter:
+        # Handle inMailboxes (AND logic - must be in all specified mailboxes)
+        if in_mailboxes := args.get("inMailboxes"):
+            resolved_ids = [resolve_mailbox(mb) for mb in in_mailboxes]
+            resolved_ids = [mb_id for mb_id in resolved_ids if mb_id]  # Filter out None values
+
+            if not resolved_ids:
+                return [types.TextContent(type="text", text="❌ None of the specified mailboxes in 'inMailboxes' were found.")]
+
+            # Add each mailbox as a separate filter condition (will be AND'ed together)
+            for mb_id in resolved_ids:
+                base_filters.append({"inMailbox": mb_id})
+
+        # Handle notInMailboxes (NOT logic - must not be in any)
+        if not_in_mailboxes := args.get("notInMailboxes"):
+            resolved_ids = [resolve_mailbox(mb) for mb in not_in_mailboxes]
+            resolved_ids = [mb_id for mb_id in resolved_ids if mb_id]  # Filter out None values
+
+            if not resolved_ids:
+                return [types.TextContent(type="text", text="❌ None of the specified mailboxes in 'notInMailboxes' were found.")]
+
+            # Add NOT condition for each mailbox
+            for mb_id in resolved_ids:
+                base_filters.append({
+                    "operator": "NOT",
+                    "conditions": [{"inMailbox": mb_id}]
+                })
+
+        if not base_filters:
             return [types.TextContent(type="text", text="❌ Please provide at least one search criterion.")]
-        
+
+        # Combine all filters with AND logic
+        if len(base_filters) == 1:
+            email_filter = base_filters[0]
+        else:
+            email_filter = {
+                "operator": "AND",
+                "conditions": base_filters
+            }
+
         limit = args.get("limit", 20)
+        offset = args.get("offset", 0)
+        ascending = args.get("ascending", False)
         include_body = args.get("includeBody", False)
-        
-        properties = ["id", "subject", "from", "to", "receivedAt", "preview", "hasAttachment", "keywords"]
+
+        properties = ["id", "subject", "from", "to", "receivedAt", "preview", "hasAttachment", "keywords", "mailboxIds"]
         if include_body:
             properties.extend(["bodyValues", "textBody", "htmlBody"])
-        
+
+        # Build query parameters
+        query_params = {
+            "accountId": self.account_id,
+            "filter": email_filter,
+            "sort": [{"property": "receivedAt", "isAscending": ascending}],
+            "limit": limit
+        }
+        if offset > 0:
+            query_params["position"] = offset
+
         method_calls = [
-            ["Email/query", {
-                "accountId": self.account_id,
-                "filter": email_filter,
-                "sort": [{"property": "receivedAt", "isAscending": False}],
-                "limit": limit
-            }, "q"],
+            ["Email/query", query_params, "q"],
             ["Email/get", {
                 "accountId": self.account_id,
                 "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
                 "properties": properties
             }, "g"]
         ]
-        
+
         result = await self.make_jmap_request(method_calls)
+
+        # We already have mailbox_map from earlier
         emails = result["methodResponses"][1][1]["list"]
-        
+
         if not emails:
             return [types.TextContent(type="text", text="🔍 No emails found matching your search criteria.")]
-        
+
         # Build search summary
         search_terms = []
         if args.get("keyword"):
@@ -654,30 +762,39 @@ class FastMailMCPServer:
             search_terms.append(f"from: '{args['from_email']}'")
         if args.get("subject"):
             search_terms.append(f"subject: '{args['subject']}'")
-        
+        if args.get("inMailboxes"):
+            search_terms.append(f"in: {', '.join(args['inMailboxes'])}")
+        if args.get("notInMailboxes"):
+            search_terms.append(f"not in: {', '.join(args['notInMailboxes'])}")
+
         output_lines = [f"🔍 **Search Results** ({', '.join(search_terms)})", f"Found {len(emails)} email(s)\n"]
-        
+
         for email in emails:
             from_addr = email.get("from", [{}])[0]
             sender = from_addr.get("name", from_addr.get("email", "Unknown"))
             received = email.get("receivedAt", "").split("T")[0] if email.get("receivedAt") else "Unknown"
-            
+
             is_unread = "$seen" not in email.get("keywords", {})
             has_attachment = email.get("hasAttachment", False)
-            
+
             status = "🔵" if is_unread else "⚪"
             attachment_icon = "📎" if has_attachment else ""
-            
+
             output_lines.append(f"{status} **{email.get('subject', '(No subject)')}** {attachment_icon}")
             output_lines.append(f"   From: {sender} | Date: {received}")
             output_lines.append(f"   ID: `{email['id']}`")
-            
+
+            # Resolve mailbox IDs to names
+            if email.get("mailboxIds"):
+                mailbox_names = [mailbox_map.get(mb_id, mb_id) for mb_id in email["mailboxIds"].keys()]
+                output_lines.append(f"   Labels: {', '.join(mailbox_names)}")
+
             if email.get("preview"):
                 preview = email["preview"][:100] + "..." if len(email["preview"]) > 100 else email["preview"]
                 output_lines.append(f"   _{preview}_")
-            
+
             output_lines.append("")
-        
+
         return [types.TextContent(type="text", text="\n".join(output_lines))]
 
     async def get_email_body(self, args: Dict[str, Any]) -> List[types.TextContent]:
